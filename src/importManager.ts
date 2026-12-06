@@ -1,92 +1,141 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 
 /**
- * Manages automatic import statements when moving code between files
+ * Manages automatic import statements when code moves between files.
+ *
+ * All operations are added to a caller-provided WorkspaceEdit, so a complete
+ * move (delete from source + insert into target + import fix-up) is applied
+ * as ONE edit — a single Ctrl+Z undoes the whole operation, and a failed
+ * edit cannot leave a file half-updated.
+ *
+ * Import management is only performed for TypeScript/JavaScript and Python.
+ * For every other language the code is moved without touching imports.
  */
 export class ImportManager {
     /**
-     * Add import statement to target file
+     * Add an import of `symbolName` — which lives in the file at
+     * `sourceFilePath` — into `targetDocument`, as an operation on the
+     * provided WorkspaceEdit.
+     *
+     * Does nothing when the language has no import management, when such an
+     * import already exists, or when the computed insert position falls
+     * inside `avoidRange` (used when the same edit also deletes that range
+     * from the document, where an insert would conflict with the delete).
      */
-    public async addImport(
+    public addImportToEdit(
+        edit: vscode.WorkspaceEdit,
         targetDocument: vscode.TextDocument,
         symbolName: string,
-        sourceFilePath: string
-    ): Promise<void> {
-        const edit = new vscode.WorkspaceEdit();
+        sourceFilePath: string,
+        avoidRange?: vscode.Range
+    ): void {
         const relativePath = this.getRelativePath(targetDocument.uri.fsPath, sourceFilePath);
-        
-        // Detect existing imports
-        const existingImports = this.findExistingImports(targetDocument);
         const importStatement = this.generateImportStatement(symbolName, relativePath, targetDocument.languageId);
-        
-        // Find insertion position (after existing imports or at top)
-        const insertPosition = this.getImportInsertPosition(targetDocument, existingImports);
-        
-        edit.insert(targetDocument.uri, insertPosition, importStatement + '\n');
-        await vscode.workspace.applyEdit(edit);
-    }
 
-    /**
-     * Remove unused imports from source file
-     */
-    public async removeUnusedImport(
-        document: vscode.TextDocument,
-        symbolName: string
-    ): Promise<void> {
-        // Check if symbol is still used in the file
-        const text = document.getText();
-        const symbolRegex = new RegExp(`\\b${symbolName}\\b`, 'g');
-        const matches = text.match(symbolRegex);
-        
-        // If only one match (the import itself), remove it
-        if (matches && matches.length === 1) {
-            const edit = new vscode.WorkspaceEdit();
-            const importLine = this.findImportLine(document, symbolName);
-            
-            if (importLine !== -1) {
-                const lineRange = document.lineAt(importLine).rangeIncludingLineBreak;
-                edit.delete(document.uri, lineRange);
-                await vscode.workspace.applyEdit(edit);
-            }
+        if (!importStatement) {
+            return; // No import management for this language
         }
+
+        if (this.hasImport(targetDocument, symbolName, relativePath)) {
+            return; // Already imported — do not add a duplicate
+        }
+
+        const existingImports = this.findExistingImports(targetDocument);
+        const insertPosition = this.getImportInsertPosition(targetDocument, existingImports);
+
+        if (avoidRange && avoidRange.contains(insertPosition)) {
+            return;
+        }
+
+        edit.insert(targetDocument.uri, insertPosition, importStatement + '\n');
     }
 
     /**
-     * Generate import statement based on language
+     * Generate an import statement based on language.
+     * Returns an empty string for languages without import management.
      */
-    private generateImportStatement(symbolName: string, path: string, languageId: string): string {
+    private generateImportStatement(symbolName: string, relativePath: string, languageId: string): string {
         switch (languageId) {
             case 'typescript':
             case 'javascript':
             case 'typescriptreact':
             case 'javascriptreact':
-                return `import { ${symbolName} } from '${path}';`;
-            
+                return `import { ${symbolName} } from '${relativePath}';`;
+
             case 'python':
-                const moduleName = path.replace(/\//g, '.').replace(/\.py$/, '');
-                return `from ${moduleName} import ${symbolName}`;
-            
+                return `from ${this.toPythonModulePath(relativePath)} import ${symbolName}`;
+
             default:
-                return `// Import ${symbolName} from ${path}`;
+                return '';
         }
     }
 
     /**
-     * Get relative path between two files
+     * Convert a relative file path to a Python dotted module path.
+     *
+     *   './helpers'        -> 'helpers'
+     *   './utils/helpers'  -> 'utils.helpers'
+     *   '../helpers'       -> '..helpers'   (parent package)
+     *   '../../a/b'        -> '...a.b'
+     *
+     * The previous implementation replaced every '/' with '.', turning
+     * './utils/helpers' into the invalid '..utils.helpers'.
+     */
+    private toPythonModulePath(relativePath: string): string {
+        const withoutExtension = relativePath.replace(/\\/g, '/').replace(/\.py$/, '');
+        let parentCount = 0;
+        const parts: string[] = [];
+
+        for (const segment of withoutExtension.split('/')) {
+            if (segment === '..') {
+                parentCount++;
+            } else if (segment !== '.' && segment !== '') {
+                parts.push(segment);
+            }
+        }
+
+        // One leading dot is the current package; each '..' adds one more.
+        const prefix = parentCount > 0 ? '.'.repeat(parentCount + 1) : '';
+        return prefix + parts.join('.');
+    }
+
+    /**
+     * Get the relative path from one file to another, as used in an import
+     * statement (forward slashes, no JS/TS file extension).
      */
     private getRelativePath(fromPath: string, toPath: string): string {
-        const path = require('path');
-        let relative = path.relative(path.dirname(fromPath), toPath);
-        
+        let relative = path.relative(path.dirname(fromPath), toPath).replace(/\\/g, '/');
+
         // Remove file extension for JS/TS
         relative = relative.replace(/\.(ts|js|tsx|jsx)$/, '');
-        
+
         // Ensure it starts with ./ or ../
         if (!relative.startsWith('.')) {
             relative = './' + relative;
         }
-        
+
         return relative;
+    }
+
+    /**
+     * Check whether the document already imports `symbolName` from the
+     * module that `relativePath` points to.
+     */
+    private hasImport(document: vscode.TextDocument, symbolName: string, relativePath: string): boolean {
+        const specifiers = [relativePath, this.toPythonModulePath(relativePath)];
+        const lines = document.getText().split('\n');
+
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if ((trimmed.startsWith('import ') || trimmed.startsWith('from ')) &&
+                trimmed.includes(symbolName) &&
+                specifiers.some(specifier => specifier.length > 0 && trimmed.includes(specifier))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -96,7 +145,7 @@ export class ImportManager {
         const importLines: number[] = [];
         const text = document.getText();
         const lines = text.split('\n');
-        
+
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i].trim();
             if (line.startsWith('import ') || line.startsWith('from ')) {
@@ -106,7 +155,7 @@ export class ImportManager {
                 break;
             }
         }
-        
+
         return importLines;
     }
 
@@ -122,22 +171,5 @@ export class ImportManager {
             // Insert at top of file
             return new vscode.Position(0, 0);
         }
-    }
-
-    /**
-     * Find line number of import statement for a symbol
-     */
-    private findImportLine(document: vscode.TextDocument, symbolName: string): number {
-        const text = document.getText();
-        const lines = text.split('\n');
-        
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            if (line.includes(`import`) && line.includes(symbolName)) {
-                return i;
-            }
-        }
-        
-        return -1;
     }
 }
