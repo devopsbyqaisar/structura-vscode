@@ -2,6 +2,16 @@
 
 All notable changes to the "Structura - Drag & Drop Code Refactor" extension will be documented in this file.
 
+## [4.0.1] - 2026-12-06
+
+### Fixed
+
+- **Import not added when moving a file's first function.** When the moved
+  function or class was the first thing in its file and the file had no
+  imports yet, the import that remaining code needs was silently skipped,
+  leaving the source file with an unresolved call. The import is now added
+  at the top of the remaining content.
+
 ## [4.0.0] - 2026-12-06
 
 This release is a cleanup and honesty pass: several things earlier versions

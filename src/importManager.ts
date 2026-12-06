@@ -18,10 +18,11 @@ export class ImportManager {
      * `sourceFilePath` — into `targetDocument`, as an operation on the
      * provided WorkspaceEdit.
      *
-     * Does nothing when the language has no import management, when such an
-     * import already exists, or when the computed insert position falls
-     * inside `avoidRange` (used when the same edit also deletes that range
-     * from the document, where an insert would conflict with the delete).
+     * Does nothing when the language has no import management or when such
+     * an import already exists. When the computed insert position falls
+     * inside `avoidRange` (the block the same edit deletes from this
+     * document), the import is inserted at the end of that range instead —
+     * the top of the remaining content — rather than being skipped.
      */
     public addImportToEdit(
         edit: vscode.WorkspaceEdit,
@@ -42,10 +43,17 @@ export class ImportManager {
         }
 
         const existingImports = this.findExistingImports(targetDocument);
-        const insertPosition = this.getImportInsertPosition(targetDocument, existingImports);
+        let insertPosition = this.getImportInsertPosition(targetDocument, existingImports);
 
         if (avoidRange && avoidRange.contains(insertPosition)) {
-            return;
+            // The natural insert spot falls inside the block the same edit is
+            // deleting from this document (this happens when the moved symbol
+            // sits at the very top of a file with no existing imports).
+            // Inserting there would clash with the delete, but skipping the
+            // import would leave callers of the moved symbol broken. The end
+            // of the deleted block is the top of the remaining content —
+            // exactly where the import belongs — so insert there instead.
+            insertPosition = avoidRange.end;
         }
 
         edit.insert(targetDocument.uri, insertPosition, importStatement + '\n');
