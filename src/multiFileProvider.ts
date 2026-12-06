@@ -15,7 +15,7 @@ export class MultiFileItem extends vscode.TreeItem {
         public readonly children: MultiFileItem[] = []
     ) {
         super(label, collapsibleState);
-        
+
         if (itemType === 'file') {
             this.iconPath = new vscode.ThemeIcon('file-code');
             this.contextValue = 'file';
@@ -41,10 +41,11 @@ export class MultiFileItem extends vscode.TreeItem {
 }
 
 /**
- * Multi-file TreeView provider with cross-file drag-drop support
+ * Multi-file TreeView provider with cross-file drag-drop support.
+ * The tree shows the code files that are currently OPEN in the editor.
  */
 export class MultiFileProvider implements vscode.TreeDataProvider<MultiFileItem>, vscode.TreeDragAndDropController<MultiFileItem> {
-    
+
     private _onDidChangeTreeData: vscode.EventEmitter<MultiFileItem | undefined | null | void> = new vscode.EventEmitter<MultiFileItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<MultiFileItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
@@ -99,83 +100,38 @@ export class MultiFileProvider implements vscode.TreeDataProvider<MultiFileItem>
 
     async getChildren(element?: MultiFileItem): Promise<MultiFileItem[]> {
         if (!element) {
-            // Root level: show all tracked files
+            // Root level: one item per tracked (open) file. Every file is
+            // listed exactly once — the old code ran a second unconditional
+            // loop that pushed every file again with empty children, so each
+            // file appeared twice in the tree.
             const fileItems: MultiFileItem[] = [];
-            
-            // Check cache first for each document
+
             for (const doc of this.trackedDocuments.values()) {
-                const cachedSymbols = this.symbolCache.get(doc.uri, doc.version);
-                if (cachedSymbols) {
-                    // Use cached symbols if available
-                    const symbolItems = cachedSymbols.map(symbol => 
-                        new MultiFileItem(
-                            symbol.name,
-                            vscode.TreeItemCollapsibleState.None,
-                            'symbol',
-                            doc,
-                            symbol
-                        )
-                    );
-                    
-                    if (symbolItems.length > 0) {
-                        fileItems.push(
-                            new MultiFileItem(
-                                doc.fileName.split('/').pop() || 'Untitled',
-                                vscode.TreeItemCollapsibleState.Collapsed,
-                                'file',
-                                doc,
-                                undefined,
-                                symbolItems
-                            )
-                        );
-                    }
-                } else {
-                    // Otherwise, parse the document
-                    const symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+                let symbols = this.symbolCache.get(doc.uri, doc.version);
+                if (!symbols) {
+                    symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
                         'vscode.executeDocumentSymbolProvider',
                         doc.uri
-                    );
-
-                    if (symbols && symbols.length > 0) {
-                        // Cache the parsed symbols
+                    ) ?? [];
+                    if (symbols.length > 0) {
                         this.symbolCache.set(doc.uri, doc.version, symbols);
-                        
-                        const symbolItems = symbols.map(symbol => 
-                            new MultiFileItem(
-                                symbol.name,
-                                vscode.TreeItemCollapsibleState.None,
-                                'symbol',
-                                doc,
-                                symbol
-                            )
-                        );
-
-                        fileItems.push(
-                            new MultiFileItem(
-                                doc.fileName.split('/').pop() || 'Untitled',
-                                vscode.TreeItemCollapsibleState.Collapsed,
-                                'file',
-                                doc,
-                                undefined,
-                                symbolItems
-                            )
-                        );
                     }
                 }
-            }
-            
-            for (const [path, doc] of this.trackedDocuments) {
-                const fileName = path.split(/[\\/]/).pop() || path;
+
+                // Files with no symbols are listed too (empty), so they stay
+                // available as drop targets. Children are built with the same
+                // mapSymbolsToItems() as the expansion path, so nested
+                // symbols (e.g. methods in a class) look identical either way.
                 fileItems.push(new MultiFileItem(
-                    fileName,
+                    doc.fileName.split(/[\\/]/).pop() || 'Untitled',
                     vscode.TreeItemCollapsibleState.Collapsed,
                     'file',
                     doc,
                     undefined,
-                    []
+                    this.mapSymbolsToItems(symbols, doc)
                 ));
             }
-            
+
             return fileItems.sort((a, b) => a.label.localeCompare(b.label));
         }
 
@@ -215,6 +171,51 @@ export class MultiFileProvider implements vscode.TreeDataProvider<MultiFileItem>
         });
     }
 
+    /**
+     * Re-resolve a symbol against the CURRENT document, by asking the
+     * language server again and matching by name and kind (nearest to the
+     * previously known line when there are several matches).
+     *
+     * Tree items hold ranges captured when the tree was rendered. After any
+     * move, the document has changed and every stored range is stale — the
+     * old drop handler used them anyway, so the second and later items of a
+     * multi-select drag moved whatever text now sat at the old coordinates.
+     * handleDrop therefore re-resolves every source and target symbol
+     * immediately before moving it.
+     */
+    private async resolveSymbol(
+        document: vscode.TextDocument,
+        symbol: vscode.DocumentSymbol
+    ): Promise<vscode.DocumentSymbol | undefined> {
+        const symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+            'vscode.executeDocumentSymbolProvider',
+            document.uri
+        );
+        if (!symbols) {
+            return undefined;
+        }
+
+        const flat: vscode.DocumentSymbol[] = [];
+        const collect = (list: vscode.DocumentSymbol[]) => {
+            for (const entry of list) {
+                flat.push(entry);
+                collect(entry.children);
+            }
+        };
+        collect(symbols);
+
+        const candidates = flat.filter(entry => entry.name === symbol.name && entry.kind === symbol.kind);
+        if (candidates.length === 0) {
+            return undefined;
+        }
+
+        candidates.sort((a, b) =>
+            Math.abs(a.range.start.line - symbol.range.start.line) -
+            Math.abs(b.range.start.line - symbol.range.start.line)
+        );
+        return candidates[0];
+    }
+
     // Drag and Drop Implementation
 
     public async handleDrag(source: MultiFileItem[], dataTransfer: vscode.DataTransfer, token: vscode.CancellationToken): Promise<void> {
@@ -231,123 +232,164 @@ export class MultiFileProvider implements vscode.TreeDataProvider<MultiFileItem>
             return;
         }
 
-        const sourceItems: MultiFileItem[] = Array.isArray(transferItem.value) 
-            ? transferItem.value 
+        const sourceItems: MultiFileItem[] = Array.isArray(transferItem.value)
+            ? transferItem.value
             : [transferItem.value];
 
         if (sourceItems.length === 0) {
             return;
         }
 
-        // Determine target document and position
-        let targetDocument: vscode.TextDocument | undefined;
-        let targetPosition: vscode.Position | undefined;
-
+        // Determine the drop target. Dropping on empty tree space used to
+        // silently append the code to whatever editor happened to be active;
+        // it now does nothing and says why.
         if (!target) {
-            // Dropped on empty space - use active editor
-            const editor = vscode.window.activeTextEditor;
-            if (!editor) {
-                vscode.window.showWarningMessage('No target file selected');
-                return;
-            }
-            targetDocument = editor.document;
-            targetPosition = new vscode.Position(targetDocument.lineCount, 0);
-        } else if (target.itemType === 'file' && target.document) {
-            // Dropped on a file - append to end
+            vscode.window.showWarningMessage('Drop on a file or a symbol in the Structura view to move code there');
+            return;
+        }
+
+        let targetDocument: vscode.TextDocument | undefined;
+        let targetSymbol: vscode.DocumentSymbol | undefined; // undefined = append at end of target file
+
+        if (target.itemType === 'file' && target.document) {
             targetDocument = target.document;
-            targetPosition = new vscode.Position(targetDocument.lineCount, 0);
         } else if (target.itemType === 'symbol' && target.document && target.symbol) {
-            // Dropped on a symbol - insert before that symbol
             targetDocument = target.document;
-            targetPosition = target.symbol.range.start;
+            targetSymbol = target.symbol;
         } else {
             vscode.window.showWarningMessage('Invalid drop target');
             return;
         }
 
-        if (!targetDocument || !targetPosition) {
-            vscode.window.showWarningMessage('Could not determine drop target');
-            return;
-        }
+        let movedCount = 0;
 
-        // Process each source item
+        // Process each source item, re-resolving ranges before every move
+        // (see resolveSymbol) so multi-select drags stay correct.
         for (const sourceItem of sourceItems) {
             if (!sourceItem.document || !sourceItem.symbol) {
                 continue;
             }
 
-            const isSameFile = sourceItem.document.uri.fsPath === targetDocument.uri.fsPath;
-
-            if (isSameFile) {
-                // Same file: use simple move logic
-                await this.moveSameFile(sourceItem, targetPosition!);
-            } else {
-                // Different file: use CodeMover for cross-file operation
-                await this.moveCrossFile(sourceItem, targetDocument, targetPosition!);
+            const sourceDocument = sourceItem.document;
+            const freshSource = await this.resolveSymbol(sourceDocument, sourceItem.symbol);
+            if (!freshSource) {
+                vscode.window.showWarningMessage(
+                    `Skipped ${sourceItem.symbol.name}: it could not be found in ${sourceDocument.fileName.split(/[\\/]/).pop()} anymore`
+                );
+                continue;
             }
-            
+
+            let targetPosition: vscode.Position | undefined;
+            if (targetSymbol) {
+                const freshTarget = await this.resolveSymbol(targetDocument, targetSymbol);
+                if (!freshTarget) {
+                    vscode.window.showWarningMessage('The drop target could not be found anymore');
+                    continue;
+                }
+                targetPosition = freshTarget.range.start;
+
+                // Guard: a symbol cannot be dropped onto itself or into one
+                // of its own descendants (the old code happily duplicated or
+                // deleted code in that case).
+                if (sourceDocument.uri.fsPath === targetDocument.uri.fsPath &&
+                    (targetPosition.isEqual(freshSource.range.start) ||
+                        (targetPosition.isAfter(freshSource.range.start) &&
+                            targetPosition.isBefore(freshSource.range.end)))) {
+                    vscode.window.showWarningMessage(
+                        `Cannot move ${freshSource.name} onto itself or into itself`
+                    );
+                    continue;
+                }
+            }
+
+            const isSameFile = sourceDocument.uri.fsPath === targetDocument.uri.fsPath;
+            const success = isSameFile
+                ? await this.moveSameFile(sourceDocument, freshSource, targetPosition)
+                : await this.moveCrossFile(sourceDocument, freshSource, targetDocument, targetPosition);
+
+            if (success) {
+                movedCount++;
+            }
+
             // Invalidate cache for affected files
-            this.symbolCache.invalidate(sourceItem.document.uri);
+            this.symbolCache.invalidate(sourceDocument.uri);
             this.symbolCache.invalidate(targetDocument.uri);
+        }
+
+        if (movedCount > 0) {
+            vscode.window.showInformationMessage(
+                movedCount === 1 ? 'Code moved successfully' : `Moved ${movedCount} items`
+            );
         }
 
         this.refresh();
     }
 
-    private async moveSameFile(sourceItem: MultiFileItem, targetPosition: vscode.Position): Promise<void> {
-        if (!sourceItem.document || !sourceItem.symbol) {
-            return;
-        }
+    /**
+     * Reorder a symbol within its own file as a single WorkspaceEdit.
+     *
+     * All operations in one edit are applied against the original document
+     * coordinates, so no manual line adjustment is needed (the old code
+     * adjusted ranges by hand and was off by one in the move-up branch).
+     * The moved text keeps its exact indentation via CodeMover.extractBlock
+     * instead of being trim()-ed, and using a WorkspaceEdit (instead of an
+     * editor edit) means the user's editor focus is not stolen.
+     */
+    private async moveSameFile(
+        document: vscode.TextDocument,
+        symbol: vscode.DocumentSymbol,
+        targetPosition: vscode.Position | undefined
+    ): Promise<boolean> {
+        const { text, deleteRange } = this.codeMover.extractBlock(document, symbol.range);
 
-        const editor = await vscode.window.showTextDocument(sourceItem.document);
-        const sourceRange = sourceItem.symbol.range;
-        const sourceText = sourceItem.document.getText(sourceRange).trim();
-        
-        const sourceStart = sourceRange.start;
-        const sourceIsBeforeTarget = sourceStart.isBefore(targetPosition);
-        
-        await editor.edit(editBuilder => {
-            if (sourceIsBeforeTarget) {
-                editBuilder.delete(sourceRange);
-                const deletedLines = sourceRange.end.line - sourceRange.start.line + 1;
-                const adjustedTarget = targetPosition.translate(-deletedLines, 0);
-                editBuilder.insert(adjustedTarget, sourceText + '\n\n');
-            } else {
-                editBuilder.insert(targetPosition, sourceText + '\n\n');
-                const insertedLines = sourceText.split('\n').length + 2;
-                const adjustedSource = new vscode.Range(
-                    sourceRange.start.translate(insertedLines, 0),
-                    sourceRange.end.translate(insertedLines, 0)
-                );
-                editBuilder.delete(adjustedSource);
+        if (targetPosition) {
+            const strictlyInside = targetPosition.isAfter(deleteRange.start) &&
+                targetPosition.isBefore(deleteRange.end);
+            if (strictlyInside || targetPosition.isEqual(symbol.range.start)) {
+                vscode.window.showWarningMessage(`Cannot move ${symbol.name} onto itself or into itself`);
+                return false;
             }
-        });
-
-        vscode.window.showInformationMessage('✅ Code moved successfully!');
-    }
-
-private async moveCrossFile(sourceItem: MultiFileItem, targetDocument: vscode.TextDocument, targetPosition: vscode.Position): Promise<void> {
-        if (!sourceItem.document || !sourceItem.symbol) {
-            return;
         }
+
+        const edit = new vscode.WorkspaceEdit();
+        edit.delete(document.uri, deleteRange);
+
+        const insert = this.codeMover.buildInsert(document, targetPosition, text);
+        if (!targetPosition &&
+            insert.position.isAfter(deleteRange.start) &&
+            insert.position.isBeforeOrEqual(deleteRange.end)) {
+            // Appending a block that is already the last one in its file:
+            // the insert would land inside the deleted range — a no-op.
+            return true;
+        }
+        edit.insert(document.uri, insert.position, insert.text);
 
         try {
-            const success = await this.codeMover.moveSymbol(
-                sourceItem.document,
-                targetDocument,
-                sourceItem.symbol,
-                targetPosition
-            );
-
-            if (success) {
-                vscode.window.showInformationMessage(`✅ Moved ${sourceItem.symbol.name} to ${targetDocument.fileName.split(/[\\/]/).pop()}`);
-                
-                // Open target file to show the result
-                await vscode.window.showTextDocument(targetDocument);
-            }
+            return await vscode.workspace.applyEdit(edit);
         } catch (error) {
-            vscode.window.showErrorMessage(`❌ Failed to move code: ${error}`);
+            vscode.window.showErrorMessage(`Failed to move code: ${error}`);
+            return false;
         }
+    }
+
+    private async moveCrossFile(
+        sourceDocument: vscode.TextDocument,
+        symbol: vscode.DocumentSymbol,
+        targetDocument: vscode.TextDocument,
+        targetPosition: vscode.Position | undefined
+    ): Promise<boolean> {
+        const success = await this.codeMover.moveSymbol(
+            sourceDocument,
+            targetDocument,
+            symbol,
+            targetPosition
+        );
+
+        if (success) {
+            // Open target file to show the result
+            await vscode.window.showTextDocument(targetDocument);
+        }
+        return success;
     }
 
     public dispose(): void {
