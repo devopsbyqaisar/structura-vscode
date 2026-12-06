@@ -46,7 +46,7 @@
         {
           "id": "structura",
           "title": "Structura",
-          "icon": "$(list-unordered)"
+          "icon": "images/activity-icon.svg"
         }
       ]
     },
