@@ -59,6 +59,15 @@ or stops advertising them.
 - New extension icon.
 - README rewritten to describe only what the extension actually does.
 
+### Corrections to earlier notes
+
+Some features listed in the 2.0.0 and 3.0.0 release notes — Smart
+Undo/Redo, Undo History, Refactoring Insights, drag-and-drop animations
+and the keyboard move commands — were not present in the released source
+code. They have been removed from the package in 4.0.0. The context-menu
+commands listed in the 2.0.0 notes (Move Function to..., Extract to New
+File..., Duplicate to File...) only became functional in 4.0.0.
+
 ---
 
 ## [3.0.0] - 2025-12-25
