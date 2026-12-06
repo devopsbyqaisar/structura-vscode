@@ -15,6 +15,8 @@
 
 ---
 
+![Structura demo](https://github.com/devopsbyqaisar/structura-vscode/raw/HEAD/images/demo.gif)
+
 ## What it does
 
 Structura shows the symbols (functions, classes, methods) of your **open** files in a sidebar tree, and lets you reorganise them with the mouse instead of cut and paste:
