@@ -16,10 +16,6 @@
     "onCommand:structura.moveFunctionTo",
     "onCommand:structura.extractToNewFile",
     "onCommand:structura.duplicateToFile",
-    "onCommand:structura.moveUp",
-    "onCommand:structura.moveDown",
-    "onCommand:structura.moveToTop",
-    "onCommand:structura.moveToBottom",
     "onCommand:structura.refresh"
   ],
   "main": "./out/extension.js",
@@ -59,10 +55,6 @@
         {
           "id": "structuraView",
           "name": "Structure"
-        },
-        {
-          "id": "structuraInsights",
-          "name": "Refactoring Insights"
         }
       ]
     },
@@ -83,49 +75,9 @@
         "icon": "$(copy)"
       },
       {
-        "command": "structura.moveUp",
-        "title": "Move Up",
-        "icon": "$(arrow-up)"
-      },
-      {
-        "command": "structura.moveDown",
-        "title": "Move Down",
-        "icon": "$(arrow-down)"
-      },
-      {
-        "command": "structura.moveToTop",
-        "title": "Move to Top",
-        "icon": "$(arrow-up)"
-      },
-      {
-        "command": "structura.moveToBottom",
-        "title": "Move to Bottom",
-        "icon": "$(arrow-down)"
-      },
-      {
         "command": "structura.refresh",
         "title": "Refresh",
         "icon": "$(refresh)"
-      },
-      {
-        "command": "structura.smartUndo",
-        "title": "Smart Undo",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "structura.smartRedo",
-        "title": "Smart Redo",
-        "icon": "$(redo)"
-      },
-      {
-        "command": "structura.showUndoHistory",
-        "title": "Show Undo History",
-        "icon": "$(history)"
-      },
-      {
-        "command": "structura.analyzeWorkspace",
-        "title": "Analyze Workspace",
-        "icon": "$(search)"
       }
     ],
     "menus": {
@@ -133,11 +85,6 @@
         {
           "command": "structura.refresh",
           "when": "view == structuraView",
-          "group": "navigation"
-        },
-        {
-          "command": "structura.analyzeWorkspace",
-          "when": "view == structuraInsights",
           "group": "navigation"
         }
       ],
@@ -158,33 +105,7 @@
           "group": "inline@3"
         }
       ]
-    },
-    "keybindings": [
-      {
-        "command": "structura.moveUp",
-        "key": "ctrl+shift+up",
-        "mac": "cmd+shift+up",
-        "when": "editorTextFocus"
-      },
-      {
-        "command": "structura.moveDown",
-        "key": "ctrl+shift+down",
-        "mac": "cmd+shift+down",
-        "when": "editorTextFocus"
-      },
-      {
-        "command": "structura.moveToTop",
-        "key": "ctrl+shift+t",
-        "mac": "cmd+shift+t",
-        "when": "editorTextFocus"
-      },
-      {
-        "command": "structura.moveToBottom",
-        "key": "ctrl+shift+b",
-        "mac": "cmd+shift+b",
-        "when": "editorTextFocus"
-      }
-    ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
