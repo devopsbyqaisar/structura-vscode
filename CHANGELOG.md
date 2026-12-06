@@ -2,6 +2,65 @@
 
 All notable changes to the "Structura - Drag & Drop Code Refactor" extension will be documented in this file.
 
+## [4.0.0] - 2026-12-06
+
+This release is a cleanup and honesty pass: several things earlier versions
+advertised did not actually work, and this release either makes them work
+or stops advertising them.
+
+### Fixed
+
+- **Context menu commands now work.** "Move Function to...", "Extract to
+  New File..." and "Duplicate to File..." previously only showed a success
+  message without changing any file. They now perform the operation.
+- **Every file appeared twice in the tree.** A duplicate listing loop was
+  removed; each open file is now listed once.
+- **Same-file moves stripped indentation** (the moved text was trimmed),
+  which broke Python code. Moved code now keeps its exact indentation.
+- **Cross-file moves are now a single edit.** They were applied as five
+  separate edits, so a failure halfway could duplicate or half-move code,
+  and one Ctrl+Z undid only the last fragment. A move is now one
+  WorkspaceEdit: one undo step, no partial state.
+- **Multi-select drags moved the wrong code** for the second and later
+  items, because stored symbol ranges went stale after the first move.
+  Ranges are now re-resolved before every move.
+- **Python files no longer get JavaScript syntax inserted.** Moving a
+  Python function to another file used to insert the literal text
+  `export ` into it. Non-JS/TS files are now moved unchanged.
+- **Python import paths fixed:** `./utils/helpers` was turned into the
+  invalid module path `..utils.helpers`; it now produces `utils.helpers`.
+- **Import direction corrected:** after a move, the import is added to the
+  file that still *calls* the function (the source file), not to the file
+  the function moved into.
+- Dropping a symbol onto itself or into one of its own children is now
+  blocked with a warning instead of corrupting the code.
+- Dropping on empty space in the tree no longer silently appends code to
+  whatever editor is active.
+- Invoking the context-menu commands from the Command Palette now shows
+  an explanation instead of an error.
+
+### Removed
+
+- **Smart Undo / Smart Redo, Undo History, Refactoring Insights,
+  Organization Scoring, Duplicate Detection and Analyze Workspace** —
+  these were declared in the extension manifest but had no working
+  implementation in the source code, so invoking them did nothing. The
+  commands, the Insights view and their menu entries are removed. (VS
+  Code's built-in undo covers Structura moves, now in a single step.)
+- **Keyboard shortcuts** Move Up / Down / Top / Bottom
+  (`Ctrl+Shift+Up/Down/T/B`) — declared and bound, but never implemented;
+  the keybindings are removed.
+- Dead code and build artifacts removed from the repository: compiled
+  JavaScript without source, old `.vsix` files, an unused provider and
+  the unused tree-sitter dependencies.
+
+### Changed
+
+- New extension icon.
+- README rewritten to describe only what the extension actually does.
+
+---
+
 ## [3.0.0] - 2025-12-25
 
 ### 🎉 Revolutionary Features
@@ -120,14 +179,9 @@ All notable changes to the "Structura - Drag & Drop Code Refactor" extension wil
 
 ## Version History Summary
 
-| Version | Date       | Features                         | Status     |
-| ------- | ---------- | -------------------------------- | ---------- |
-| 3.0.0   | 2025-12-25 | Smart Undo, Animations, Insights | ✅ Current |
-| 2.0.0   | 2024-12-23 | Context Menu, Shortcuts, Caching | Released   |
-| 1.0.0   | 2024-12-17 | Initial Release                  | Released   |
-
----
-
-**Total Features**: 18 across 3 versions  
-**Code Quality**: Production-ready  
-**Performance**: Optimized with caching and background processing
+| Version | Date       | Features                              | Status     |
+| ------- | ---------- | ------------------------------------- | ---------- |
+| 4.0.0   | 2026-12-06 | Honesty fixes, atomic moves, new icon | ✅ Current |
+| 3.0.0   | 2025-12-25 | Smart Undo, Animations, Insights      | Released   |
+| 2.0.0   | 2024-12-23 | Context Menu, Shortcuts, Caching      | Released   |
+| 1.0.0   | 2024-12-17 | Initial Release                       | Released   |
